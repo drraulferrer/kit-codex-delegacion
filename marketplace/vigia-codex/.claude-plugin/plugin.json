@@ -1,0 +1,8 @@
+{
+  "name": "vigia-codex",
+  "version": "0.1.0",
+  "description": "Muestra cuándo Claude delega en Codex, cuánto gasta cada encargo y la cuota de ChatGPT (5 h y semanal).",
+  "author": {
+    "name": "Kit de delegación en Codex"
+  }
+}

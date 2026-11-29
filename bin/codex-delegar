@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# codex-delegar — delega una tarea a Codex (suscripción de ChatGPT) desde Claude Code.
+#
+# Uso:
+#   codex-delegar -C <dir> [-m luna|terra|sol|astra|<slug>] [-e low|medium|high|xhigh]
+#                 [-s read-only|workspace-write] [-n nombre] [--red] [--forzar] "<encargo>"
+#   echo "<encargo>" | codex-delegar -C <dir> ...
+#
+# Modelos: terra = gpt-6.1-terra (por defecto, eficiente), luna = gpt-6-luna (lo más
+# fácil), sol = gpt-6.2-sol (si terra no basta), astra = gpt-6.2-astra (el más capaz).
+# Se niega a arrancar si la cuota de 5 h o la semanal pasa del tope (80 %, ajustable con
+# CODEX_DELEGAR_TOPE); --forzar lo salta. La cuota es la de toda la cuenta de ChatGPT.
+# Deja todo en ~/.claude/codex-runs/<fecha>-<nombre>/ e imprime solo la respuesta final.
+set -euo pipefail
+
+RUNS_DIR="${CODEX_DELEGAR_RUNS:-$HOME/.claude/codex-runs}"
+TOPE="${CODEX_DELEGAR_TOPE:-80}"
+CUOTA="$HOME/.claude/bin/codex-cuota.py"
+BUNDLED="/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+
+dir="$PWD"; effort="medium"; sandbox="workspace-write"; name="tarea"; model="terra"; red=0; forzar=0
+
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -C) dir="$2"; shift 2 ;;
+    -e) effort="$2"; shift 2 ;;
+    -s) sandbox="$2"; shift 2 ;;
+    -n) name="$2"; shift 2 ;;
+    -m) model="$2"; shift 2 ;;
+    --red) red=1; shift ;;
+    --forzar) forzar=1; shift ;;
+    -h|--help) usage 0 ;;
+    --) shift; break ;;
+    -*) echo "codex-delegar: opción desconocida $1" >&2; usage 2 ;;
+    *) break ;;
+  esac
+done
+
+case "$model" in
+  terra) model="gpt-6.1-terra" ;; sol) model="gpt-6.2-sol" ;; luna) model="gpt-6-luna" ;; astra) model="gpt-6.2-astra" ;;
+esac
+case "$effort" in low|medium|high|xhigh) ;; *) echo "codex-delegar: -e debe ser low, medium, high o xhigh" >&2; exit 2 ;; esac
+case "$sandbox" in read-only|workspace-write) ;; *) echo "codex-delegar: -s solo admite read-only o workspace-write" >&2; exit 2 ;; esac
+[[ -d "$dir" ]] || { echo "codex-delegar: no existe el directorio $dir" >&2; exit 2; }
+dir="$(cd "$dir" && pwd)"
+
+if [[ $# -gt 0 ]]; then prompt="$*"; elif [[ ! -t 0 ]]; then prompt="$(cat)"; else usage 2; fi
+[[ -n "${prompt// }" ]] || { echo "codex-delegar: encargo vacío" >&2; exit 2; }
+
+# Freno de cuota: la de ChatGPT la comparte todo lo que use esa cuenta.
+quota_json="$(python3 "$CUOTA" ultima 2>/dev/null || echo null)"
+read -r h5 semana < <(python3 -c 'import json,sys; q=json.loads(sys.argv[1]) or {}; print(int(q.get("h5") or 0), int(q.get("semana") or 0))' "$quota_json")
+if [[ $forzar -eq 0 && ( $h5 -ge $TOPE || $semana -ge $TOPE ) ]]; then
+  echo "codex-delegar: NO SE DELEGA. Cuota de Codex 5 h ${h5} %, semana ${semana} % (tope ${TOPE} %)." >&2
+  echo "Haz la tarea en Claude o consulta al usuario; --forzar lo salta." >&2
+  exit 3
+fi
+
+# El binario más reciente entre el de npm y el que trae la app de ChatGPT.
+codex_bin=""; best=""
+for cand in "$(command -v codex || true)" /opt/homebrew/bin/codex /usr/local/bin/codex "$HOME/.npm-global/bin/codex" "$BUNDLED"; do
+  [[ -n "$cand" && -x "$cand" ]] || continue
+  v="$("$cand" --version 2>/dev/null | awk '{print $2}' | sed 's/-.*//')"
+  if [[ -z "$best" || "$(printf '%s\n%s\n' "$best" "$v" | sort -V | tail -1)" == "$v" && "$v" != "$best" ]]; then
+    best="$v"; codex_bin="$cand"
+  fi
+done
+[[ -n "$codex_bin" ]] || { echo "codex-delegar: no encuentro el binario de codex" >&2; exit 127; }
+
+safe_name="$(printf '%s' "$name" | tr -c 'A-Za-z0-9_-' '-' | cut -c1-40)"
+run="$RUNS_DIR/$(date +%Y%m%d-%H%M%S)-$safe_name"
+mkdir -p "$run"
+printf '%s\n' "$prompt" > "$run/encargo.md"
+python3 -c 'import json,sys,time; a=sys.argv; json.dump({"estado":"en-curso","nombre":a[2],"dir":a[3],"modelo":a[4],"esfuerzo":a[5],"sandbox":a[6],"inicio":int(time.time()),"pid":int(a[7]),"cuota":json.loads(a[8])}, open(a[1]+"/estado.json","w"), ensure_ascii=False, indent=1)' \
+  "$run" "$name" "$dir" "$model" "$effort" "$sandbox" "$$" "$quota_json"
+
+args=(exec --json --skip-git-repo-check -s "$sandbox" -C "$dir" -o "$run/respuesta.md"
+      -m "$model" -c "model_reasoning_effort=\"$effort\"")
+[[ $red -eq 1 ]] && args+=(-c "sandbox_workspace_write.network_access=true")
+
+set +e
+"$codex_bin" "${args[@]}" - < "$run/encargo.md" > "$run/log.jsonl" 2> "$run/stderr.txt"
+status=$?
+set -e
+
+summary="$(python3 "$CUOTA" cerrar "$run" "$status" 2>/dev/null || echo '{}')"
+python3 -c '
+import json,sys
+s=json.loads(sys.argv[1]) or {}; t=s.get("tokens") or {}; q=s.get("cuota") or {}
+print("== codex-delegar: {} · {} {} · {} s · {} tokens ({} en caché) · cuota 5 h {} %, semana {} %".format(
+  s.get("estado","?"), s.get("modelo","?"), s.get("esfuerzo","?"), s.get("segundos","?"),
+  t.get("total","?"), t.get("cache","?"), q.get("h5","?"), q.get("semana","?")))
+print("   registro: " + sys.argv[2])' "$summary" "$run"
+
+if [[ -s "$run/respuesta.md" ]]; then
+  cat "$run/respuesta.md"
+else
+  echo "-- sin respuesta final; últimas líneas de error:"
+  tail -8 "$run/stderr.txt"
+fi
+exit "$status"

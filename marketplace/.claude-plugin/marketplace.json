@@ -1,0 +1,14 @@
+{
+  "name": "kit-codex",
+  "owner": {
+    "name": "Kit de delegación en Codex"
+  },
+  "plugins": [
+    {
+      "name": "vigia-codex",
+      "source": "./vigia-codex",
+      "description": "Muestra cuándo Claude delega en Codex, cuánto gasta y la cuota de ChatGPT."
+    }
+  ],
+  "description": "Mod vigia-codex: franja con la delegación en Codex y la cuota de ChatGPT."
+}
