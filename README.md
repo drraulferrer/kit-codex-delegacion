@@ -74,3 +74,7 @@ claude plugin uninstall vigia-codex@kit-codex
 ```bash
 rm ~/.claude/bin/codex-delegar ~/.claude/bin/codex-cuota.py ~/.claude/rules/codex-delegacion.md
 ```
+
+## Licencia
+
+MIT: puedes usarlo, modificarlo y redistribuirlo conservando el aviso de [LICENSE](LICENSE).
